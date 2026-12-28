@@ -8,6 +8,7 @@ from django.urls import reverse
 from django.utils.translation import gettext as _
 from edx_django_utils.monitoring import set_custom_attribute
 from rest_framework import status
+from rest_framework.exceptions import ParseError
 from rest_framework.generics import GenericAPIView, ListAPIView
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -111,6 +112,8 @@ class AnnotationSearchView(ListAPIView):
     """
 
     action = ""
+    # Makes HasAccessToken return a 400 instead of a 403 when a request with a valid token has no user.
+    user_query_param_required = True
     params = {}
     query_params = {}
     search_with_usage_id = False
@@ -207,7 +210,7 @@ class AnnotationSearchView(ListAPIView):
         # The permission check also accepts a user in the body, but the search only filters on the query string.
         # Without this, such a search would return the notes of every user.
         if not self.request.query_params.get("user"):
-            return Response(status=status.HTTP_400_BAD_REQUEST)
+            raise ParseError("The user query parameter is required.")
 
         self.search_with_usage_id = False
         self.build_query_params_state()

@@ -1326,6 +1326,28 @@ class NoteOwnershipTests(BaseAnnotationViewTests):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertNotContains(response, "other note", status_code=status.HTTP_400_BAD_REQUEST)
 
+    @ddt.data('', '?page=1&page_size=10000', '?text=note', '?usage_id=test-usage-id')
+    def test_search_without_user(self, query):
+        """
+        A search with a valid token but no `user` at all is a bad request. Without a valid token it is forbidden.
+        """
+        response = self.client.get(self.search_url + query)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+        for credentials in ({}, {'HTTP_X_ANNOTATOR_AUTH_TOKEN': 'not-a-token'}):
+            self.client.credentials(**credentials)
+            response = self.client.get(self.search_url + query)
+            self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_search_other_user_only_in_body(self):
+        """
+        A search that names another user in the body is forbidden.
+        """
+        response = self.client.generic(
+            'GET', self.search_url, json.dumps({'user': TEST_OTHER_USER}), content_type='application/json'
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
     @ddt.data('', '&text=note', '&usage_id=test-usage-id')
     def test_search_own_notes_only(self, query):
         """

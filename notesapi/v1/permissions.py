@@ -2,6 +2,7 @@ import logging
 
 import jwt
 from django.conf import settings
+from rest_framework.exceptions import ParseError
 from rest_framework.permissions import BasePermission
 from rest_framework_jwt.settings import api_settings
 
@@ -33,6 +34,8 @@ class HasAccessToken(BasePermission):
     The request must name the token's user as `user` in the query string or the body, and no other user in either.
     The token's user is stored as `request.notes_user` (None when the token check is disabled), so that views can limit
     access to the notes of that user.
+
+    A valid token without any `user` in the request gets a 403, or a 400 if the view sets `user_query_param_required`.
     """
     def has_permission(self, request, view):
         request.notes_user = None
@@ -74,6 +77,8 @@ class HasAccessToken(BasePermission):
                 return True
             else:
                 logger.info("No user was present to compare in GET, POST or DATA")
+                if getattr(view, 'user_query_param_required', False):
+                    raise ParseError("The user query parameter is required.")
         except jwt.ExpiredSignatureError:
             logger.debug("Token was expired: %s", token)
         except jwt.DecodeError:
