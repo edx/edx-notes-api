@@ -121,8 +121,7 @@ class AnnotationSearchView(BaseAnnotationSearchView):
             usage_ids = SEPARATOR_LOOKUP_COMPLEX_VALUE.join(usage_ids)
             self.query_params["usage_id__in"] = usage_ids
 
-        if "user" in self.params:
-            self.query_params["user"] = self.query_params.pop("user_id")
+        self.query_params["user"] = self.query_params.pop("user_id")
 
     @classmethod
     def heartbeat(cls):

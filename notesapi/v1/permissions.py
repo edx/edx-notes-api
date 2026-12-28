@@ -29,8 +29,13 @@ class HasAccessToken(BasePermission):
         "aud": "<CLIENT ID"
     }
     Should be signed with CLIENT_SECRET
+
+    The request must name the token's user as `user` in the query string or the body, and no other user in either.
+    The token's user is stored as `request.notes_user` (None when the token check is disabled), so that views can limit
+    access to the notes of that user.
     """
     def has_permission(self, request, view):
+        request.notes_user = None
         if getattr(settings, 'DISABLE_TOKEN_CHECK', False):
             return True
         token = request.headers.get('x-annotator-auth-token', '')
@@ -51,8 +56,11 @@ class HasAccessToken(BasePermission):
             auth_user = data['sub']
             user_found = False
             for request_field in ('GET', 'POST', 'data'):
-                if 'user' in getattr(request, request_field):
-                    req_user = getattr(request, request_field)['user']
+                fields = getattr(request, request_field)
+                if 'user' not in fields:
+                    continue
+                # A query string or form can repeat `user`, and indexing it would only return the last value.
+                for req_user in fields.getlist('user') if hasattr(fields, 'getlist') else [fields['user']]:
                     if req_user == auth_user:
                         user_found = True
                         # but we do not break or return here,
@@ -62,6 +70,7 @@ class HasAccessToken(BasePermission):
                         logger.debug("Token user %s did not match %s user %s", auth_user, request_field, req_user)
                         return False
             if user_found:
+                request.notes_user = auth_user
                 return True
             else:
                 logger.info("No user was present to compare in GET, POST or DATA")

@@ -38,7 +38,7 @@ class AnnotationSearchView(ListAPIView):
             Each page in the list contains 25 annotations by default. The page
             size can be altered by passing parameter "page_size=<page_size>".
 
-            Http400 is returned if the format of the request is not correct.
+            Http400 is returned if the format of the request is not correct, or if "user" is not in the query string.
 
     **Search Types**
 
@@ -52,18 +52,18 @@ class AnnotationSearchView(ListAPIView):
 
     **Example Requests**
 
-        GET /api/v1/search/
+        GET /api/v1/search/?user={user_id}
         GET /api/v1/search/?course_id={course_id}&user={user_id}
         GET /api/v1/search/?course_id={course_id}&user={user_id}&usage_id={usage_id}
         GET /api/v1/search/?course_id={course_id}&user={user_id}&usage_id={usage_id}&usage_id={usage_id} ...
 
     **Query Parameters for GET**
 
-        All the parameters are optional.
+        All the parameters are optional, except user.
 
         * course_id: Id of the course.
 
-        * user: Anonymized user id.
+        * user: Anonymized user id. Required, and must be the token's user.
 
         * usage_id: The identifier string of the annotations XBlock.
 
@@ -198,13 +198,17 @@ class AnnotationSearchView(ListAPIView):
         if "course_id" in self.params:
             self.query_params["course_id"] = self.params["course_id"]
 
-        if "user" in self.params:
-            self.query_params["user_id"] = self.params["user"]
+        self.query_params["user_id"] = self.params["user"]
 
     def get(self, *args, **kwargs):
         """
         Search annotations in most appropriate storage
         """
+        # The permission check also accepts a user in the body, but the search only filters on the query string.
+        # Without this, such a search would return the notes of every user.
+        if not self.request.query_params.get("user"):
+            return Response(status=status.HTTP_400_BAD_REQUEST)
+
         self.search_with_usage_id = False
         self.build_query_params_state()
 
@@ -496,16 +500,26 @@ class AnnotationDetailView(APIView):
     **Response Values for DELETE**
 
         * HTTP_204_NO_CONTENT is returned
+
+    HTTP404 is also returned for a note of another user than the token's.
     """
+
+    def get_note(self):
+        """
+        Return the requested note of the token's user. Raises Note.DoesNotExist if that user has no such note.
+        """
+        notes = Note.objects.all()
+        # None when the token check is disabled (DISABLE_TOKEN_CHECK).
+        if self.request.notes_user is not None:
+            notes = notes.filter(user_id=self.request.notes_user)
+        return notes.get(id=self.kwargs.get("annotation_id"))
 
     def get(self, *args, **kwargs):
         """
         Get an existing annotation.
         """
-        note_id = self.kwargs.get("annotation_id")
-
         try:
-            note = Note.objects.get(id=note_id)
+            note = self.get_note()
         except Note.DoesNotExist:
             return Response("Annotation not found!", status=status.HTTP_404_NOT_FOUND)
 
@@ -516,10 +530,8 @@ class AnnotationDetailView(APIView):
         """
         Update an existing annotation.
         """
-        note_id = self.kwargs.get("annotation_id")
-
         try:
-            note = Note.objects.get(id=note_id)
+            note = self.get_note()
         except Note.DoesNotExist:
             return Response(
                 "Annotation not found! No update performed.",
@@ -543,10 +555,8 @@ class AnnotationDetailView(APIView):
         """
         Delete an annotation.
         """
-        note_id = self.kwargs.get("annotation_id")
-
         try:
-            note = Note.objects.get(id=note_id)
+            note = self.get_note()
         except Note.DoesNotExist:
             return Response(
                 "Annotation not found! No update performed.",
