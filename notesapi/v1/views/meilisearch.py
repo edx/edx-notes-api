@@ -99,13 +99,16 @@ class AnnotationSearchView(BaseAnnotationSearchView):
             f"user_id = '{self.params['user']}'",
             f"course_id = '{self.params['course_id']}'",
         ]
-        page_size = int(self.params["page_size"])
-        offset = (int(self.params["page"]) - 1) * page_size
 
-        # Perform search
+        # Get all the matches, and leave the paging to the paginator of the view. Asking Meilisearch for one page only
+        # would page the results twice. A user has at most MAX_NOTES_PER_COURSE notes in a course.
         search_results = Client().meilisearch_index.search(
             self.params["text"],
-            {"offset": offset, "limit": page_size, "filter": filters},
+            {
+                "limit": settings.MAX_NOTES_PER_COURSE,
+                "filter": filters,
+                "attributesToRetrieve": ["id"],
+            },
         )
 
         # Limit to these ID

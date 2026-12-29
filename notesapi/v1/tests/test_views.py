@@ -1,3 +1,4 @@
+import json
 import unittest
 from calendar import timegm
 from datetime import UTC, datetime, timedelta
@@ -12,6 +13,10 @@ from django.test.utils import override_settings
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
+
+from notesapi.v1.models import Note
+from notesapi.v1.paginators import NotesPaginator
+from notesapi.v1.utils import NotesPaginatorMixin
 
 from .helpers import get_id_token
 
@@ -1276,3 +1281,138 @@ class TokenTests(BaseAnnotationViewTests):
         self.payload['user'] = 'other-user'
         response = self.client.post(url + "?user=" + TEST_USER, self.payload, format='json')
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+
+@ddt.ddt
+class NoteOwnershipTests(BaseAnnotationViewTests):
+    """
+    A token only gives access to the notes of its own user, wherever the request names the user.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self._create_annotation(text="my note")
+        self.client.credentials(HTTP_X_ANNOTATOR_AUTH_TOKEN=get_id_token(TEST_OTHER_USER))
+        self.other_note = self._create_annotation(user=TEST_OTHER_USER, text="other note")
+        self.client.credentials(HTTP_X_ANNOTATOR_AUTH_TOKEN=get_id_token(TEST_USER))
+        self.search_url = reverse('api:v1:annotations_search')
+        self.other_note_url = reverse('api:v1:annotations_detail', kwargs={'annotation_id': self.other_note['id']})
+
+    def _request_with_body_user(self, method, url, content_type):
+        """
+        Send a request that names the token's user in the body only.
+        """
+        if content_type == 'application/json':
+            body = json.dumps({"user": TEST_USER, "text": "changed", "tags": []})
+        else:
+            body = parse.urlencode({"user": TEST_USER, "text": "changed", "tags": "[]"})
+        return self.client.generic(method, url, body, content_type=content_type)
+
+    @ddt.data(
+        ('application/json', ''),
+        ('application/json', '?page=1&page_size=10000'),
+        ('application/json', '?course_id=test-course-id'),
+        ('application/json', '?usage_id=test-usage-id'),
+        ('application/json', '?text=note'),
+        ('application/x-www-form-urlencoded', ''),
+        ('application/x-www-form-urlencoded', '?text=note'),
+    )
+    @ddt.unpack
+    def test_search_user_only_in_body(self, content_type, query):
+        """
+        A search without `user` in the query string is refused, even when the body has the token's user.
+        """
+        response = self._request_with_body_user('GET', self.search_url + query, content_type)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertNotContains(response, "other note", status_code=status.HTTP_400_BAD_REQUEST)
+
+    @ddt.data('', '?page=1&page_size=10000', '?text=note', '?usage_id=test-usage-id')
+    def test_search_without_user(self, query):
+        """
+        A search with a valid token but no `user` at all is a bad request. Without a valid token it is forbidden.
+        """
+        response = self.client.get(self.search_url + query)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+        for credentials in ({}, {'HTTP_X_ANNOTATOR_AUTH_TOKEN': 'not-a-token'}):
+            self.client.credentials(**credentials)
+            response = self.client.get(self.search_url + query)
+            self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_search_other_user_only_in_body(self):
+        """
+        A search that names another user in the body is forbidden.
+        """
+        response = self.client.generic(
+            'GET', self.search_url, json.dumps({'user': TEST_OTHER_USER}), content_type='application/json'
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    @ddt.data('', '&text=note', '&usage_id=test-usage-id')
+    def test_search_own_notes_only(self, query):
+        """
+        A search returns the notes of the token's user only.
+        """
+        response = self.client.get(f'{self.search_url}?user={TEST_USER}{query}')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        rows = response.data if isinstance(response.data, list) else response.data['rows']
+        self.assertEqual([row['user'] for row in rows], [TEST_USER])
+
+    @ddt.data(
+        f'user={TEST_OTHER_USER}',
+        f'user={TEST_OTHER_USER}&user={TEST_USER}',
+        f'user={TEST_USER}&user={TEST_OTHER_USER}',
+    )
+    def test_search_other_user(self, query):
+        """
+        A search that names another user is refused, also when it names the token's user too.
+        """
+        for extra in ('', '&text=note'):
+            response = self.client.get(f'{self.search_url}?{query}{extra}')
+            self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    @ddt.data('GET', 'PUT', 'DELETE')
+    def test_other_users_note(self, method):
+        """
+        A note of another user is reported as not found, and is not changed or deleted.
+        """
+        for url in (self.other_note_url, f'{self.other_note_url}?user={TEST_USER}'):
+            response = self._request_with_body_user(method, url, 'application/json')
+            self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+        note = Note.objects.get(id=self.other_note['id'])
+        self.assertEqual(note.text, "other note")
+        self.assertEqual(note.user_id, TEST_OTHER_USER)
+
+    @override_settings(DISABLE_TOKEN_CHECK=True)
+    def test_token_check_disabled(self):
+        """
+        Without the token check any note can be read, but a search still needs a user.
+        """
+        self.client.credentials()
+        self.assertEqual(self.client.get(self.other_note_url).status_code, status.HTTP_200_OK)
+        self.assertEqual(self.client.get(self.search_url).status_code, status.HTTP_400_BAD_REQUEST)
+
+    @patch('notesapi.v1.paginators.NotesPaginator.max_page_size', 2)
+    def test_maximum_page_size(self):
+        """
+        A page has at most max_page_size notes, whatever page_size asks for.
+        """
+        for i in range(3):
+            self._create_annotation(text=f'note {i}')
+
+        for url in (self.search_url, reverse('api:v1:annotations')):
+            response = self.client.get(
+                url, {'user': TEST_USER, 'course_id': 'test-course-id', 'page': 2, 'page_size': 10000}
+            )
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            self.assertEqual(len(response.data['rows']), 2)
+            self.assertEqual(response.data['total'], 4)
+            self.assertEqual(response.data['start'], 2)
+
+    def test_page_size_is_limited(self):
+        """
+        Both paginators have a maximum page size.
+        """
+        self.assertEqual(NotesPaginatorMixin.max_page_size, settings.RESULTS_MAX_SIZE)
+        self.assertEqual(NotesPaginator.max_page_size, settings.RESULTS_MAX_SIZE)

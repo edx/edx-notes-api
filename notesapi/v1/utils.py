@@ -14,6 +14,7 @@ class NotesPaginatorMixin:
 
     page_size = settings.DEFAULT_NOTES_PAGE_SIZE
     page_size_query_param = "page_size"
+    max_page_size = settings.RESULTS_MAX_SIZE
 
     def get_paginated_response(self, data):
         """

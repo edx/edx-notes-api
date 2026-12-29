@@ -1,9 +1,14 @@
 from unittest.mock import Mock, patch
 
+from django.conf import settings
 from django.test import TestCase
+from rest_framework.test import APIRequestFactory
 
 from notesapi.v1.models import Note
+from notesapi.v1.paginators import NotesPaginator
 from notesapi.v1.views import meilisearch
+
+from .helpers import get_id_token
 
 
 class MeilisearchTest(TestCase):
@@ -76,8 +81,6 @@ class MeilisearchTest(TestCase):
             "text": "dummy text",
             "user": "someuser",
             "course_id": "course/id",
-            "page_size": 10,
-            "page": 2,
         }
         with patch.object(
             meilisearch.Client.meilisearch_index,
@@ -88,9 +91,46 @@ class MeilisearchTest(TestCase):
             mock_search.assert_called_once_with(
                 "dummy text",
                 {
-                    "offset": 10,
-                    "limit": 10,
+                    "limit": settings.MAX_NOTES_PER_COURSE,
                     "filter": ["user_id = 'someuser'", "course_id = 'course/id'"],
+                    "attributesToRetrieve": ["id"],
                 },
             )
             assert [note2.id] == [note.id for note in queryset]
+
+    def test_search_pages(self):
+        """
+        The pages of a text search have every match once, also when page_size is above the maximum.
+        """
+        notes = [Note.create(self.note_dict) for _ in range(5)]
+        for note in notes:
+            note.save()
+        note_ids = [note.id for note in notes]
+
+        def search(_text, params):
+            offset = params.get("offset", 0)
+            return {"hits": [{"id": note_id} for note_id in note_ids[offset:offset + params["limit"]]]}
+
+        meilisearch.Client.meilisearch_index.search = search
+        self.enterContext(patch.object(NotesPaginator, "max_page_size", 2))
+
+        for page_size in (2, 10000):
+            found = []
+            for page, expected_rows in ((1, 2), (2, 2), (3, 1)):
+                request = APIRequestFactory().get(
+                    "/api/v1/search/",
+                    {
+                        "user": "test_user_id",
+                        "course_id": "org/course/run",
+                        "text": "note",
+                        "page": page,
+                        "page_size": page_size,
+                    },
+                    HTTP_X_ANNOTATOR_AUTH_TOKEN=get_id_token("test_user_id"),
+                )
+                response = meilisearch.AnnotationSearchView.as_view()(request)
+                assert response.status_code == 200
+                assert response.data["total"] == 5
+                assert len(response.data["rows"]) == expected_rows
+                found += [int(row["id"]) for row in response.data["rows"]]
+            assert sorted(found) == sorted(note_ids)
